@@ -88,18 +88,22 @@ class SSHServicePool:
         max_scopes: int = 64,
         idle_ttl: float = 900.0,
         max_workers_per_service: int | None = None,
+        max_sessions_per_service: int | None = None,
         service_factory: ServiceFactory | None = None,
     ) -> None:
         if max_scopes < 1:
             raise ValueError("max_scopes must be >= 1")
         if idle_ttl <= 0:
             raise ValueError("idle_ttl must be > 0")
+        if max_sessions_per_service is not None and max_sessions_per_service < 0:
+            raise ValueError("max_sessions_per_service must be >= 0")
 
         self._config = config or ServerConfig()
         self._mappings = mappings
         self._max_scopes = max_scopes
         self._idle_ttl = idle_ttl
         self._max_workers = max_workers_per_service
+        self._max_sessions = max_sessions_per_service
         self._factory: ServiceFactory = service_factory or SSHService
 
         self._entries: OrderedDict[str, PooledService] = OrderedDict()
@@ -123,6 +127,7 @@ class SSHServicePool:
         return {
             "scopes": len(self._entries),
             "max_scopes": self._max_scopes,
+            "max_sessions_per_service": self._max_sessions,
             "idle_ttl": self._idle_ttl,
             "entries": [
                 {
@@ -142,12 +147,15 @@ class SSHServicePool:
         return normalize_scope(scope) or _DEFAULT_SCOPE
 
     def _build_config(self) -> ServerConfig:
-        """Per-instance config: one executor per scope, so keep it small."""
-        if self._max_workers is None:
+        """Per-instance config: one executor and one session cap per scope."""
+        updates: dict[str, Any] = {}
+        if self._max_workers is not None:
+            updates["max_workers"] = int(self._max_workers)
+        if self._max_sessions is not None:
+            updates["max_sessions"] = int(self._max_sessions)
+        if not updates:
             return self._config
-        return self._config.model_copy(
-            update={"max_workers": int(self._max_workers)}
-        )
+        return self._config.model_copy(update=updates)
 
     async def acquire(self, scope: str | None) -> SSHService:
         """The service bound to ``scope``, creating or evicting as needed."""

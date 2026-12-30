@@ -172,6 +172,26 @@ class ConnectionManager:
                 "MCP_SSH_SINGLE_SESSION=false to work with several hosts at once."
             )
 
+    def _enforce_session_limit(self, session_key: str) -> None:
+        """Refuse a new session once this instance is at its cap.
+
+        The cap is per service instance, which means per isolation scope when
+        the pool gives each scope its own service.  A session that already
+        exists is a reuse, not a new one, so it never counts twice - otherwise
+        a long conversation would be locked out of its own shell.
+        """
+        limit = int(getattr(self._sm.config, "max_sessions", 0) or 0)
+        if limit <= 0:
+            return
+        sessions = self.registry.sessions
+        if session_key in sessions:
+            return
+        if len(sessions) >= limit:
+            raise ConnectionError(
+                f"session limit reached ({limit}) for this scope; "
+                "close a session before opening another"
+            )
+
     # -- session create/close/list --
 
     async def get_or_create_session(
@@ -204,6 +224,8 @@ class ConnectionManager:
         with self.registry.lock:
             if self._sm.config.single_session:
                 self._reject_second_host(resolved_host, session_key)
+
+            self._enforce_session_limit(session_key)
 
             if session_key in self.registry.sessions:
                 client = self.registry.sessions[session_key]

@@ -276,6 +276,7 @@ construction time, not at dial time.
 | --- | --- | --- |
 | `mappings_only` | `False` | Only aliases in the mapping table may be reached; anything else is reported as `No such host`. |
 | `strict_alias` | `True` | Enforce the alias charset once a mapping table is in play. A service with no mappings keeps the historical permissive behaviour. |
+| `max_sessions` | `0` | Cap on distinct live sessions per service instance (`0` disables it). Reusing an existing session never counts against the cap. |
 
 `No such host` is the single response for "not declared" and for "not allowed",
 so existence cannot be probed by comparing error text.
@@ -295,6 +296,7 @@ pool = SSHServicePool(
     max_scopes=64,
     idle_ttl=900,
     max_workers_per_service=4,
+    max_sessions_per_service=8,
 )
 
 async with pool.session("QQPlatform_Group_123") as svc:
@@ -308,6 +310,10 @@ other; using both is harmless but redundant.
 The pool pays the bookkeeping that per-instance isolation otherwise leaks:
 
 - `max_scopes` caps live instances and evicts the coldest first;
+- `max_sessions_per_service` caps live SSH sessions inside one scope, so a
+  single conversation cannot open an unbounded number of hosts; going over is
+  refused, not silently evicted, because quietly closing someone else's shell
+  is worse than saying no;
 - `idle_ttl` lets `sweep()` reclaim conversations that went quiet;
 - `_dispose` closes live sessions *before* shutting the executor down, because
   dropping the executor first leaves paramiko clients and shells unreachable;

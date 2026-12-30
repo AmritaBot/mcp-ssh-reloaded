@@ -300,6 +300,10 @@ class ServerConfig(BaseSettings):
     async_default_timeout: int = 30
     # Opt-in: refuse a second host instead of evicting the first.
     single_session: bool = False
+    # Cap on distinct live sessions per service instance (per isolation scope
+    # when one service per scope is used).  0 disables the cap.  A session that
+    # already exists is reused and does not count against the cap again.
+    max_sessions: int = 0
     # Only aliases present in the externally supplied mapping table may be
     # reached; anything else is reported as "no such host" rather than dialled.
     mappings_only: bool = False

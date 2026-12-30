@@ -224,6 +224,16 @@ def test_worker_cap_is_pushed_into_each_instance():
     asyncio.run(run())
 
 
+def test_session_cap_is_pushed_into_each_instance():
+    async def run():
+        pool = _pool(max_sessions_per_service=4)
+        svc = await pool.acquire("S1")
+        assert svc.config.max_sessions == 4
+        assert pool.stats()["max_sessions_per_service"] == 4
+
+    asyncio.run(run())
+
+
 def test_template_config_is_not_mutated():
     async def run():
         template = ServerConfig(max_workers=9)
@@ -256,3 +266,5 @@ def test_invalid_arguments_rejected():
         SSHServicePool(max_scopes=0)
     with pytest.raises(ValueError, match="idle_ttl"):
         SSHServicePool(idle_ttl=0)
+    with pytest.raises(ValueError, match="max_sessions_per_service"):
+        SSHServicePool(max_sessions_per_service=-1)
