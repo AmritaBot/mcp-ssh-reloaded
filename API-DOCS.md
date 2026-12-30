@@ -280,6 +280,45 @@ construction time, not at dial time.
 `No such host` is the single response for "not declared" and for "not allowed",
 so existence cannot be probed by comparing error text.
 
+### Isolating by instance instead of by key
+
+The `scope` field namespaces keys inside one registry. The stronger shape is one
+service - and therefore one registry - per scope:
+
+```python
+from mcp_ssh_reloaded import SSHServicePool
+
+pool = SSHServicePool(
+    config=ServerConfig(mappings_only=True),
+    mappings=[ServerMapping(alias="PROD_DB1", hostname="10.1.2.3", port=2222,
+                            username="deploy", password="...")],
+    max_scopes=64,
+    idle_ttl=900,
+    max_workers_per_service=4,
+)
+
+async with pool.session("QQPlatform_Group_123") as svc:
+    await svc.execute(ConnectionParams(host="PROD_DB1"), "uptime")
+```
+
+Two scopes cannot share a connection here because they cannot see each other's
+registry at all - there is no key to collide on. Pick one mechanism or the
+other; using both is harmless but redundant.
+
+The pool pays the bookkeeping that per-instance isolation otherwise leaks:
+
+- `max_scopes` caps live instances and evicts the coldest first;
+- `idle_ttl` lets `sweep()` reclaim conversations that went quiet;
+- `_dispose` closes live sessions *before* shutting the executor down, because
+  dropping the executor first leaves paramiko clients and shells unreachable;
+- `stats()` reports scope count, idle time and session count per scope, with no
+  hostnames or credentials in it.
+
+Run `sweep()` from a periodic task, or use `run_maintenance(interval, stop)`.
+
+The MCP layer deliberately keeps one global service: a scope the model can
+choose is not an isolation boundary.
+
 ### `execute` - synchronous command
 
 ```python
