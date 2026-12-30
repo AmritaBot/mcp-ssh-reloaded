@@ -209,8 +209,76 @@ svc = SSHService()  # reads MCP_SSH_* from environment
 SSHService(
     config: ServerConfig | None = None,
     logger: logging.Logger | None = None,
+    mappings: Iterable[ServerMapping] | Mapping[str, ServerMapping] | None = None,
 )
 ```
+
+### Session isolation and predefined servers
+
+Two independent mechanisms, both opt-in:
+
+`ConnectionParams.scope` is an isolation domain - an envelope session id, a
+principal id, anything stable for the caller. It is prefixed onto the session
+key, so the *same* host reached from two scopes yields two independent SSH
+sessions instead of one shared shell. Without a scope the key keeps its
+historical `user@host:port` shape.
+
+```python
+a = ConnectionParams(host="PROD_DB1", scope="QQPlatform_Group_123")
+b = ConnectionParams(host="PROD_DB1", scope="QQPlatform_Private_456")
+svc.resolve_session_key(a)   # QQPlatform_Group_123~deploy@10.1.2.3:2222
+svc.resolve_session_key(b)   # QQPlatform_Private_456~deploy@10.1.2.3:2222
+```
+
+The scope is task-local (`ContextVar`), so concurrent requests never observe
+each other's value. It may also be bound explicitly:
+
+```python
+from mcp_ssh_reloaded.isolation import session_scope
+
+with session_scope("QQPlatform_Group_123"):
+    await svc.execute(ConnectionParams(host="PROD_DB1"), "uptime")
+```
+
+`ServerMapping` declares one reachable server. Once a mapping table is
+registered, the alias is the only thing that travels from the caller into
+paramiko: the real address, port and credentials come from the mapping, never
+from the argument, `~/.ssh/config` or `OVRD_*` variables.
+
+```python
+from mcp_ssh_reloaded import ServerMapping, SSHService
+from mcp_ssh_reloaded.models import ServerConfig
+
+svc = SSHService(config=ServerConfig(mappings_only=True))
+svc.register_mapping(ServerMapping(
+    alias="PROD_DB1",          # must match [A-Z][A-Z0-9_]*
+    hostname="10.1.2.3",
+    port=2222,
+    username="deploy",
+    password="...",
+))
+
+svc.resolve_session_key(ConnectionParams(host="PROD_DB1"))
+# deploy@10.1.2.3:2222
+svc.resolve_session_key(ConnectionParams(host="10.9.9.9"))
+# ConnectionError: No such host: 10.9.9.9
+```
+
+Alias charset is deliberately narrow. `[A-Z][A-Z0-9_]*` is a legal POSIX
+environment-variable fragment, cannot contain `.` (which would make permission
+node paths ambiguous) and cannot contain `-` (illegal in an env var name, so an
+override could never be exported anyway). A mapping rejects a bad alias at
+construction time, not at dial time.
+
+`ServerConfig` switches:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `mappings_only` | `False` | Only aliases in the mapping table may be reached; anything else is reported as `No such host`. |
+| `strict_alias` | `True` | Enforce the alias charset once a mapping table is in play. A service with no mappings keeps the historical permissive behaviour. |
+
+`No such host` is the single response for "not declared" and for "not allowed",
+so existence cannot be probed by comparing error text.
 
 ### `execute` - synchronous command
 

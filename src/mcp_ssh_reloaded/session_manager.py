@@ -25,6 +25,7 @@ from .datastructures import CommandStatus
 from .enable import EnableMode
 from .enhanced_executor import EnhancedCommandExecutor
 from .file_manager import FileManager
+from .isolation import ServerMapping
 from .logging_manager import get_context_logger, get_logger
 from .models import BinaryFileContent, FileContent
 from .session_diagnostics import ConnectionProfileManager, SessionDiagnosticsProvider
@@ -52,12 +53,18 @@ class SSHSessionManager:
     # Maximum bytes allowed for file read/write operations (2MB)
     MAX_FILE_TRANSFER_SIZE = 2 * 1024 * 1024
 
-    def __init__(self, config=None):
+    def __init__(self, config=None, mappings=None):
         # All per-session state lives here; see session_registry.py
         self.registry = SessionRegistry()
         from .api_types import ServerConfig
 
         self.config = config if config is not None else ServerConfig()
+        # Externally supplied alias -> ServerMapping table.  Kept on the engine
+        # (not on ServerConfig) so it can be mutated at runtime without
+        # rebuilding settings.
+        self.mappings: dict[str, ServerMapping] = {}
+        if mappings:
+            self.set_mappings(mappings)
         self._ssh_config = ConnectionManager.load_ssh_config()
         self._command_validator = CommandValidator()
         self._max_completed_commands = 100  # Keep last 100 completed commands
@@ -117,8 +124,54 @@ class SSHSessionManager:
     def _load_ssh_config(self):
         return ConnectionManager.load_ssh_config()
 
-    def _resolve_connection(self, host, username, port):
-        return self.connection.resolve_connection(host, username, port)
+    def _resolve_connection(self, host, username, port, scope=None):
+        return self.connection.resolve_connection(host, username, port, scope)
+
+    # -- predefined server mappings ---------------------------------------
+
+    def set_mappings(self, mappings) -> None:
+        """Replace the alias table.
+
+        Accepts a mapping of alias -> ServerMapping, or an iterable of
+        ServerMapping.  Invalid aliases raise at registration time rather than
+        at dial time, so a typo cannot silently widen the allow-list.
+        """
+        from .isolation import ServerMapping
+
+        table: dict[str, ServerMapping] = {}
+        items = mappings.items() if hasattr(mappings, "items") else (
+            (m.alias, m) for m in mappings
+        )
+        for alias, mapping in items:
+            if not isinstance(mapping, ServerMapping):
+                raise TypeError(
+                    f"mapping for {alias!r} must be a ServerMapping, "
+                    f"got {type(mapping).__name__}"
+                )
+            if mapping.alias != alias:
+                raise ValueError(
+                    f"mapping key {alias!r} does not match its alias {mapping.alias!r}"
+                )
+            table[alias] = mapping
+        self.mappings = table
+
+    def register_mapping(self, mapping) -> None:
+        """Add or replace one predefined server."""
+        from .isolation import ServerMapping
+
+        if not isinstance(mapping, ServerMapping):
+            raise TypeError(
+                f"expected ServerMapping, got {type(mapping).__name__}"
+            )
+        self.mappings[mapping.alias] = mapping
+
+    def remove_mapping(self, alias: str) -> bool:
+        """Drop one predefined server; returns whether it existed."""
+        return self.mappings.pop(alias, None) is not None
+
+    def list_mappings(self):
+        """The current alias table (copy, so callers cannot mutate it in place)."""
+        return dict(self.mappings)
 
     def _get_env_override(self, host, param, default=None):
         return ConnectionManager.get_env_override(host, param, default)
@@ -126,8 +179,8 @@ class SSHSessionManager:
     async def get_or_create_session(self, *a, **kw):
         return await self.connection.get_or_create_session(*a, **kw)
 
-    async def close_session(self, host, username=None, port=None):
-        await self.connection.close_session(host, username, port)
+    async def close_session(self, host, username=None, port=None, scope=None):
+        await self.connection.close_session(host, username, port, scope)
 
     def _close_session(self, session_key):
         self.connection._close_session(session_key)
@@ -1428,10 +1481,11 @@ class SSHSessionManager:
         input_text: str,
         username: str | None = None,
         port: int | None = None,
+        scope: str | None = None,
     ) -> tuple[bool, str, str]:
         """Send input to the active shell for a session."""
         logger = self.logger.getChild("send_input_session")
-        _, _, _, _, session_key = self._resolve_connection(host, username, port)
+        _, _, _, _, session_key = self._resolve_connection(host, username, port, scope)
         logger.info(f"Sending input to session: {session_key}")
 
         with self.registry.lock:

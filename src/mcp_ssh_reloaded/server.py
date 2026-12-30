@@ -21,17 +21,25 @@ mcp = FastMCP("ssh-session")
 # Lazy init so tests that import server.py don't trigger engine construction.
 _svc: SSHService | None = None
 _config: ServerConfig | None = None
+_mappings = None
 _image_tool_registered = False
 
 
-def configure_server(config: ServerConfig | None = None) -> None:
+def configure_server(
+    config: ServerConfig | None = None, mappings=None
+) -> None:
     """Configure server before first use (idempotent).
 
     Call this *before* any tool invocations to override defaults.
     If *config* is None, ``ServerConfig()`` is used which reads ``MCP_SSH_*`` env vars.
+    *mappings* is the alias table (``ServerMapping`` iterable or alias-keyed
+    mapping); it is passed through to the service so ``mappings_only`` has
+    something to resolve against.
     """
-    global _config, _image_tool_registered
+    global _config, _mappings, _image_tool_registered
     _config = config or ServerConfig()
+    if mappings is not None:
+        _mappings = mappings
     if _config.enable_image_reading and not _image_tool_registered:
         mcp.add_tool(read_image)
         _image_tool_registered = True
@@ -45,7 +53,7 @@ def _service() -> SSHService:
     if _svc is None:
         if _config is None:
             _config = ServerConfig()
-        _svc = SSHService(config=_config)
+        _svc = SSHService(config=_config, mappings=_mappings)
     return _svc
 
 

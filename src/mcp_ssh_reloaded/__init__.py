@@ -14,6 +14,7 @@ from .api_types import (
     SessionInfo,
     SSHError,
 )
+from .isolation import ServerMapping
 from .server import mcp
 from .services import SSHService
 
@@ -29,6 +30,7 @@ __all__ = [
     "SSHError",
     "SSHService",
     "ServerConfig",
+    "ServerMapping",
     "SessionDiagnostics",
     "SessionInfo",
     "mcp",

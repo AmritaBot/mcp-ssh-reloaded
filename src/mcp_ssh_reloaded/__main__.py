@@ -18,6 +18,55 @@ from .api_types import ConnectionParams, ServerConfig
 from .services import SSHService
 
 
+def _add_mappings_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--mappings-file",
+        default=None,
+        help=(
+            "JSON file declaring predefined servers. Either "
+            '{"ALIAS": {"hostname": "...", "port": 22, ...}} or '
+            '[{"alias": "ALIAS", "hostname": "..."}].'
+        ),
+    )
+
+
+def _load_mappings(path: str):
+    """Load a JSON alias table into ServerMapping objects."""
+    import json
+
+    from .isolation import ServerMapping
+    from .models import DeviceFamily
+
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+
+    if isinstance(raw, dict):
+        specs = []
+        for alias, spec in raw.items():
+            entry = dict(spec)
+            entry.setdefault("alias", alias)
+            specs.append(entry)
+    elif isinstance(raw, list):
+        specs = [dict(spec) for spec in raw]
+    else:
+        raise ValueError(
+            f"mappings file must hold an object or a list, got {type(raw).__name__}"
+        )
+
+    mappings = []
+    for spec in specs:
+        family = spec.get("device_family")
+        if isinstance(family, str):
+            try:
+                spec["device_family"] = DeviceFamily[family.upper()]
+            except KeyError as exc:
+                raise ValueError(
+                    f"unknown device_family {family!r} for {spec.get('alias')!r}"
+                ) from exc
+        mappings.append(ServerMapping(**spec))
+    return mappings
+
+
 def _add_config_args(parser: argparse.ArgumentParser, prefix: str = "") -> None:
     """Add common ServerConfig CLI flags to a (sub)parser.
 
@@ -159,6 +208,7 @@ def main(argv: list[str] | None = None) -> None:
 
     mcp_p = serve_sub.add_parser("mcp", help="MCP stdio server (default)")
     _add_config_args(mcp_p)
+    _add_mappings_arg(mcp_p)
 
     http_p = serve_sub.add_parser("http", help="MCP Streamable HTTP server")
     http_p.add_argument(
@@ -168,6 +218,7 @@ def main(argv: list[str] | None = None) -> None:
         "--port", type=int, default=8000, help="Listen port (default: 8000)"
     )
     _add_config_args(http_p)
+    _add_mappings_arg(http_p)
 
     sse_p = serve_sub.add_parser("sse", help="MCP SSE server")
     sse_p.add_argument(
@@ -177,6 +228,7 @@ def main(argv: list[str] | None = None) -> None:
         "--port", type=int, default=8000, help="Listen port (default: 8000)"
     )
     _add_config_args(sse_p)
+    _add_mappings_arg(sse_p)
 
     # exec <host> <command...>
     exec_p = sub.add_parser("exec", help="Execute a command directly")
@@ -206,11 +258,15 @@ def main(argv: list[str] | None = None) -> None:
         _run_mcp()
     elif args.mode == "serve":
         config = _build_config_from_args(args)
+        mappings = (
+            _load_mappings(args.mappings_file) if args.mappings_file else None
+        )
         if args.serve_mode == "mcp":
-            _run_mcp(config=config)
+            _run_mcp(config=config, mappings=mappings)
         elif args.serve_mode == "http":
             _run_mcp(
                 config=config,
+                mappings=mappings,
                 transport="streamable-http",
                 host=args.host,
                 port=args.port,
@@ -218,6 +274,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.serve_mode == "sse":
             _run_mcp(
                 config=config,
+                mappings=mappings,
                 transport="sse",
                 host=args.host,
                 port=args.port,
@@ -240,11 +297,14 @@ Transport = Literal["stdio", "sse", "streamable-http"]
 
 
 def _run_mcp(
-    transport: str = "stdio", config: ServerConfig | None = None, **kwargs: Any
+    transport: str = "stdio",
+    config: ServerConfig | None = None,
+    mappings=None,
+    **kwargs: Any,
 ) -> None:
     from .server import configure_server, mcp
 
-    configure_server(config)
+    configure_server(config, mappings)
     mcp.run(transport=cast(Transport, transport), **kwargs)
 
 
