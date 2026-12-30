@@ -116,8 +116,8 @@ def test_capacity_evicts_least_recently_used():
 
         assert third is not first
         assert "S2" not in pool
-        assert second.close_all_calls == 1
-        assert second.engine.command_executor.shutdown_calls == 1
+        assert getattr(second, "close_all_calls") == 1
+        assert getattr(second.engine.command_executor, "shutdown_calls") == 1
         assert second is not first
 
     asyncio.run(run())
@@ -129,8 +129,8 @@ def test_eviction_closes_sessions_before_dropping_executor():
         victim = await pool.acquire("S1")
         await pool.acquire("S2")
         # close_all must happen, and the executor must be shut down after it.
-        assert victim.close_all_calls == 1
-        assert victim.engine.command_executor.shutdown_calls == 1
+        assert getattr(victim, "close_all_calls") == 1
+        assert getattr(victim.engine.command_executor, "shutdown_calls") == 1
 
     asyncio.run(run())
 
@@ -148,8 +148,8 @@ def test_sweep_drops_idle_scopes():
         assert dropped == 1
         assert "OLD" not in pool
         assert "NEW" in pool
-        assert stale.close_all_calls == 1
-        assert fresh.close_all_calls == 0
+        assert getattr(stale, "close_all_calls") == 1
+        assert getattr(fresh, "close_all_calls") == 0
 
     asyncio.run(run())
 
@@ -169,7 +169,7 @@ def test_release_reports_whether_scope_existed():
         pool = _pool()
         service = await pool.acquire("S1")
         assert await pool.release("S1") is True
-        assert service.close_all_calls == 1
+        assert getattr(service, "close_all_calls") == 1
         assert await pool.release("S1") is False
 
     asyncio.run(run())
@@ -183,8 +183,8 @@ def test_close_all_empties_and_refuses_further_use():
         await pool.close_all()
 
         assert len(pool) == 0
-        assert a.close_all_calls == 1
-        assert b.close_all_calls == 1
+        assert getattr(a, "close_all_calls") == 1
+        assert getattr(b, "close_all_calls") == 1
         with pytest.raises(RuntimeError, match="closed"):
             await pool.acquire("S3")
 
@@ -246,7 +246,7 @@ def test_mappings_are_passed_to_every_instance():
             service_factory=FakeService,
         )
         svc = await pool.acquire("S1")
-        assert svc.mappings is sentinel
+        assert getattr(svc, "mappings") is sentinel
 
     asyncio.run(run())
 

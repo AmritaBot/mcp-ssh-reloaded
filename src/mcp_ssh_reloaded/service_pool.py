@@ -29,7 +29,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -44,7 +44,7 @@ __all__ = ["PooledService", "SSHServicePool"]
 _DEFAULT_SCOPE = "__default__"
 
 #: Signature of the factory used to build one service instance.
-ServiceFactory = Callable[..., SSHService]
+ServiceFactory = Callable[..., Any]
 
 
 @dataclass
@@ -171,7 +171,7 @@ class SSHServicePool:
             return service
 
     @asynccontextmanager
-    async def session(self, scope: str | None) -> Iterator[SSHService]:
+    async def session(self, scope: str | None) -> AsyncIterator[SSHService]:
         """Acquire without releasing; convenience for a single request."""
         service = await self.acquire(scope)
         yield service
@@ -248,6 +248,6 @@ async def _stopped(stopper: asyncio.Event, interval: float) -> bool:
     """Wait up to ``interval``; True when ``stopper`` was set."""
     try:
         await asyncio.wait_for(stopper.wait(), timeout=interval)
-    except TimeoutError:
+    except asyncio.TimeoutError:  # 3.10 keeps this separate from TimeoutError
         return False
     return True
