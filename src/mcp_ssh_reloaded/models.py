@@ -23,6 +23,9 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .isolation import ServerMapping as ServerMapping
+from .isolation import compose_session_key
+
 if TYPE_CHECKING:
     import paramiko
 
@@ -77,11 +80,15 @@ class ConnectionParams:
     # Optional tags for grouping / filtering
     tags: list[str] = field(default_factory=list)
 
+    # Isolation domain (envelope session id, principal id, ...).  Two callers
+    # that pass different scopes never share an SSH session even when they
+    # name the same host; ``None`` keeps the historical unscoped behaviour.
+    scope: str | None = None
+
     @property
     def session_key(self) -> str:
-        """Canonical session identifier."""
-        u = self.username or "?"
-        return f"{u}@{self.host}:{self.port}"
+        """Canonical session identifier, scope-prefixed when a scope is set."""
+        return compose_session_key(self.scope, self.username, self.host, self.port)
 
     def with_overrides(self, **kw) -> "ConnectionParams":
         """Return a copy with some fields replaced."""
@@ -293,6 +300,15 @@ class ServerConfig(BaseSettings):
     async_default_timeout: int = 30
     # Opt-in: refuse a second host instead of evicting the first.
     single_session: bool = False
+    # Cap on distinct live sessions per service instance (per isolation scope
+    # when one service per scope is used).  0 disables the cap.  A session that
+    # already exists is reused and does not count against the cap again.
+    max_sessions: int = 0
+    # Only aliases present in the externally supplied mapping table may be
+    # reached; anything else is reported as "no such host" rather than dialled.
+    mappings_only: bool = False
+    # Enforce the [A-Z][A-Z0-9_]* alias charset even when no mapping matches.
+    strict_alias: bool = True
     # Experimental: expose read_image and return images as MCP content blocks.
     enable_image_reading: bool = False
     max_image_bytes: int = 4 * 1024 * 1024

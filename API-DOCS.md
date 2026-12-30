@@ -209,8 +209,121 @@ svc = SSHService()  # reads MCP_SSH_* from environment
 SSHService(
     config: ServerConfig | None = None,
     logger: logging.Logger | None = None,
+    mappings: Iterable[ServerMapping] | Mapping[str, ServerMapping] | None = None,
 )
 ```
+
+### Session isolation and predefined servers
+
+Two independent mechanisms, both opt-in:
+
+`ConnectionParams.scope` is an isolation domain - an envelope session id, a
+principal id, anything stable for the caller. It is prefixed onto the session
+key, so the *same* host reached from two scopes yields two independent SSH
+sessions instead of one shared shell. Without a scope the key keeps its
+historical `user@host:port` shape.
+
+```python
+a = ConnectionParams(host="PROD_DB1", scope="QQPlatform_Group_123")
+b = ConnectionParams(host="PROD_DB1", scope="QQPlatform_Private_456")
+svc.resolve_session_key(a)   # QQPlatform_Group_123~deploy@10.1.2.3:2222
+svc.resolve_session_key(b)   # QQPlatform_Private_456~deploy@10.1.2.3:2222
+```
+
+The scope is task-local (`ContextVar`), so concurrent requests never observe
+each other's value. It may also be bound explicitly:
+
+```python
+from mcp_ssh_reloaded.isolation import session_scope
+
+with session_scope("QQPlatform_Group_123"):
+    await svc.execute(ConnectionParams(host="PROD_DB1"), "uptime")
+```
+
+`ServerMapping` declares one reachable server. Once a mapping table is
+registered, the alias is the only thing that travels from the caller into
+paramiko: the real address, port and credentials come from the mapping, never
+from the argument, `~/.ssh/config` or `OVRD_*` variables.
+
+```python
+from mcp_ssh_reloaded import ServerMapping, SSHService
+from mcp_ssh_reloaded.models import ServerConfig
+
+svc = SSHService(config=ServerConfig(mappings_only=True))
+svc.register_mapping(ServerMapping(
+    alias="PROD_DB1",          # must match [A-Z][A-Z0-9_]*
+    hostname="10.1.2.3",
+    port=2222,
+    username="deploy",
+    password="...",
+))
+
+svc.resolve_session_key(ConnectionParams(host="PROD_DB1"))
+# deploy@10.1.2.3:2222
+svc.resolve_session_key(ConnectionParams(host="10.9.9.9"))
+# ConnectionError: No such host: 10.9.9.9
+```
+
+Alias charset is deliberately narrow. `[A-Z][A-Z0-9_]*` is a legal POSIX
+environment-variable fragment, cannot contain `.` (which would make permission
+node paths ambiguous) and cannot contain `-` (illegal in an env var name, so an
+override could never be exported anyway). A mapping rejects a bad alias at
+construction time, not at dial time.
+
+`ServerConfig` switches:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `mappings_only` | `False` | Only aliases in the mapping table may be reached; anything else is reported as `No such host`. |
+| `strict_alias` | `True` | Enforce the alias charset once a mapping table is in play. A service with no mappings keeps the historical permissive behaviour. |
+| `max_sessions` | `0` | Cap on distinct live sessions per service instance (`0` disables it). Reusing an existing session never counts against the cap. |
+
+`No such host` is the single response for "not declared" and for "not allowed",
+so existence cannot be probed by comparing error text.
+
+### Isolating by instance instead of by key
+
+The `scope` field namespaces keys inside one registry. The stronger shape is one
+service - and therefore one registry - per scope:
+
+```python
+from mcp_ssh_reloaded import SSHServicePool
+
+pool = SSHServicePool(
+    config=ServerConfig(mappings_only=True),
+    mappings=[ServerMapping(alias="PROD_DB1", hostname="10.1.2.3", port=2222,
+                            username="deploy", password="...")],
+    max_scopes=64,
+    idle_ttl=900,
+    max_workers_per_service=4,
+    max_sessions_per_service=8,
+)
+
+async with pool.session("QQPlatform_Group_123") as svc:
+    await svc.execute(ConnectionParams(host="PROD_DB1"), "uptime")
+```
+
+Two scopes cannot share a connection here because they cannot see each other's
+registry at all - there is no key to collide on. Pick one mechanism or the
+other; using both is harmless but redundant.
+
+The pool pays the bookkeeping that per-instance isolation otherwise leaks:
+
+- `max_scopes` caps live instances and evicts the coldest first;
+- `max_sessions_per_service` caps live SSH sessions inside one scope, so a
+  single conversation cannot open an unbounded number of hosts; going over is
+  refused, not silently evicted, because quietly closing someone else's shell
+  is worse than saying no;
+- `idle_ttl` lets `sweep()` reclaim conversations that went quiet;
+- `_dispose` closes live sessions *before* shutting the executor down, because
+  dropping the executor first leaves paramiko clients and shells unreachable;
+- `stats()` reports scope count, idle time and session count per scope, with no
+  hostnames or credentials in it.
+
+Run `sweep()` from a periodic task, or use `run_maintenance(interval, stop)`.
+
+The MCP layer deliberately keeps one global service: a scope the model can
+choose is not an isolation boundary.
 
 ### `execute` - synchronous command
 

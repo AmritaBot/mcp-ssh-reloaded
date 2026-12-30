@@ -14,7 +14,9 @@ from .api_types import (
     SessionInfo,
     SSHError,
 )
+from .isolation import ServerMapping
 from .server import mcp
+from .service_pool import SSHServicePool
 from .services import SSHService
 
 __all__ = [
@@ -28,7 +30,9 @@ __all__ = [
     "ImagePayload",
     "SSHError",
     "SSHService",
+    "SSHServicePool",
     "ServerConfig",
+    "ServerMapping",
     "SessionDiagnostics",
     "SessionInfo",
     "mcp",

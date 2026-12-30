@@ -7,6 +7,7 @@ refactored without changing this public API.
 Zero dependency on fastmcp / MCP protocol.
 """
 
+import functools
 import importlib.metadata
 import logging
 import re
@@ -25,6 +26,7 @@ from .api_types import (
 )
 from .datastructures import SessionDiagnostics
 from .image_validation import ImageValidationError, sniff_image
+from .isolation import ServerMapping, session_scope, split_session_key
 from .models import ImagePayload
 from .session_manager import SSHSessionManager
 
@@ -54,6 +56,22 @@ def _redact_addresses(text: str) -> str:
     return _IPV6.sub("[redacted]", _IPV4.sub("[redacted]", text))
 
 
+def _scoped(method):
+    """Run a ConnectionParams-taking method inside that connection's scope.
+
+    The scope is bound as a task-local ContextVar, so every downstream
+    ``resolve_connection`` call inside the engine picks it up without any of
+    them having to grow a ``scope=`` parameter.
+    """
+
+    @functools.wraps(method)
+    async def wrapper(self, conn, *args, **kwargs):
+        with session_scope(getattr(conn, "scope", None)):
+            return await method(self, conn, *args, **kwargs)
+
+    return wrapper
+
+
 class SSHService:
     """Public API for SSH session operations.
 
@@ -71,11 +89,38 @@ class SSHService:
         self,
         config: ServerConfig | None = None,
         logger: logging.Logger | None = None,
+        mappings=None,
     ):
         self.config: ServerConfig = config or ServerConfig()
         self.logger: logging.Logger = logger or logging.getLogger("ssh_service")
-        self._engine = SSHSessionManager(config=self.config)
+        self._engine = SSHSessionManager(config=self.config, mappings=mappings)
 
+    # -- predefined servers ------------------------------------------------
+
+    def set_mappings(self, mappings) -> None:
+        """Replace the alias -> ServerMapping table used by this service."""
+        self._engine.set_mappings(mappings)
+
+    def register_mapping(self, mapping: ServerMapping) -> None:
+        """Add or replace one predefined server."""
+        self._engine.register_mapping(mapping)
+
+    def remove_mapping(self, alias: str) -> bool:
+        """Drop one predefined server."""
+        return self._engine.remove_mapping(alias)
+
+    def list_mappings(self) -> dict[str, ServerMapping]:
+        """The current alias table."""
+        return self._engine.list_mappings()
+
+    def resolve_session_key(self, conn: ConnectionParams) -> str:
+        """The session key a connection would use, without dialling."""
+        *_, session_key = self._engine._resolve_connection(
+            conn.host, conn.username, conn.port, conn.scope
+        )
+        return session_key
+
+    @_scoped
     async def execute(
         self,
         conn: ConnectionParams,
@@ -133,6 +178,7 @@ class SSHService:
         except Exception as e:
             raise _to_ssh_error(e)
 
+    @_scoped
     async def probe(self, conn: ConnectionParams) -> str:
         """Describe the target host and this tool, without any address in the output."""
         facts = (
@@ -152,6 +198,7 @@ class SSHService:
                 lines.append(f"{label}=unavailable ({exc.__class__.__name__})")
         return _redact_addresses("\n".join(lines))
 
+    @_scoped
     async def execute_async(
         self,
         conn: ConnectionParams,
@@ -193,6 +240,7 @@ class SSHService:
         """List completed/failed/interrupted commands."""
         return self._engine.list_command_history(limit)
 
+    @_scoped
     async def read_file(
         self,
         conn: ConnectionParams,
@@ -230,6 +278,7 @@ class SSHService:
             )
         return fc
 
+    @_scoped
     async def read_image(
         self,
         conn: ConnectionParams,
@@ -280,6 +329,7 @@ class SSHService:
             height=info.height,
         )
 
+    @_scoped
     async def write_file(
         self,
         conn: ConnectionParams,
@@ -326,15 +376,7 @@ class SSHService:
         raw = await self._engine.list_sessions()
         result: list[SessionInfo] = []
         for key in raw:
-            host = key.split("@", 1)[1] if "@" in key else key
-            user = key.split("@", 1)[0] if "@" in key else "?"
-            port = 22
-            if ":" in host:
-                host, port_str = host.rsplit(":", 1)
-                try:
-                    port = int(port_str)
-                except ValueError:
-                    port = 22
+            _scope, user, host, port = split_session_key(key)
             result.append(
                 SessionInfo(
                     session_key=key,
@@ -345,21 +387,26 @@ class SSHService:
             )
         return result
 
+    @_scoped
     async def close_session(
         self,
         conn: ConnectionParams,
     ) -> None:
         """Close one session."""
-        await self._engine.close_session(conn.host, conn.username, conn.port)
+        await self._engine.close_session(
+            conn.host, conn.username, conn.port, conn.scope
+        )
 
     async def close_all(self) -> None:
         """Close all sessions."""
         await self._engine.close_all_sessions()
 
+    @_scoped
     async def get_diagnostics(self, conn: ConnectionParams) -> SessionDiagnostics:
         """Get session diagnostic info."""
         return self._engine.get_session_diagnostics(conn.host, conn.username, conn.port)
 
+    @_scoped
     async def reset_prompt(self, conn: ConnectionParams) -> bool:
         """Reset prompt detection for a session."""
         return self._engine.reset_session_prompt(conn.host, conn.username, conn.port)
